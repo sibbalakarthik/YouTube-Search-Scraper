@@ -1,0 +1,92 @@
+import time
+import csv
+import datetime
+import re
+from typing import List, Dict
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.chrome.options import Options
+from selenium.common.exceptions import NoSuchElementException
+
+SearchResult = Dict[str, str]
+
+def generate_filename(query: str) -> str:
+    sanitized_query = re.sub(r'[^a-zA-Z0-9\s]+', '', query).strip()
+    safe_query = sanitized_query.replace(' ', '_')[:30].lower()
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    return f"youtube_results_{safe_query}_{timestamp}.csv" if safe_query else f"youtube_results_empty_query_{timestamp}.csv"
+
+def configure_browser() -> Options:
+    chrome_options = Options()
+    chrome_options.add_argument("--start-maximized")
+    chrome_options.add_argument("--disable-blink-features=AutomationControlled")
+    return chrome_options
+
+def extract_search_results(driver: webdriver.Chrome) -> List[SearchResult]:
+    print("[INFO] Extracting YouTube search results...")
+    time.sleep(3)
+    results: List[SearchResult] = []
+    containers = driver.find_elements(By.ID, "video-title")
+    for container in containers[:10]:  # Limit to top 10 results
+        try:
+            title = container.get_attribute("title")
+            link = container.get_attribute("href")
+            parent = container.find_element(By.XPATH, "..")
+            channel = parent.find_element(By.XPATH, ".//ytd-channel-name").text
+            views = parent.find_element(By.XPATH, ".//span[contains(text(),'views')]").text
+            results.append({
+                "Title": title,
+                "Channel": channel,
+                "Views": views,
+                "Link": link
+            })
+        except Exception as e:
+            print(f"[WARNING] Skipped a result due to error: {e}")
+            continue
+    return results
+
+def save_to_csv(results: List[SearchResult], filename: str):
+    if not results:
+        print("[WARNING] No results to save.")
+        return
+    fieldnames = list(results[0].keys())
+    try:
+        with open(filename, "w", newline="", encoding="utf-8") as csvfile:
+            writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(results)
+        print(f"[SUCCESS] Saved {len(results)} results to {filename}")
+    except Exception as e:
+        print(f"[ERROR] Failed to save CSV: {e}")
+
+def run_scraper(query: str):
+    print(f"\n--- Starting YouTube Search for: '{query}' ---")
+    options = configure_browser()
+    driver = None
+    try:
+        driver = webdriver.Chrome(options=options)
+        driver.get("https://www.youtube.com")
+        time.sleep(2)
+        search_box = driver.find_element(By.NAME, "search_query")
+        search_box.send_keys(query)
+        search_box.submit()
+        time.sleep(4)
+        results = extract_search_results(driver)
+        filename = generate_filename(query)
+        save_to_csv(results, filename)
+    except Exception as e:
+        print(f"[FATAL ERROR] {e}")
+        if driver:
+            driver.save_screenshot("youtube_error.png")
+            print("[INFO] Screenshot saved as 'youtube_error.png'")
+    finally:
+        if driver:
+            driver.quit()
+            print("[INFO] Browser closed.")
+
+if __name__ == "__main__":
+    search_term = input("Enter a YouTube search term: ")
+    if search_term.strip():
+        run_scraper(search_term)
+    else:
+        print("Search term cannot be empty.")
